@@ -1,0 +1,78 @@
+import { useEffect, useRef, useState } from 'react';
+import { GameHud } from './components/GameHud';
+import { GameOverCard } from './components/GameOverCard';
+import { PauseOverlay } from './components/PauseOverlay';
+import { StartOverlay } from './components/StartOverlay';
+import { FlappyVoxelEngine } from './game/engine';
+import type { GameSnapshot } from './game/types';
+
+const INITIAL_SNAPSHOT: GameSnapshot = {
+  phase: 'start',
+  cameraMode: 'third-person',
+  score: 0,
+  highScore: 0,
+  isNewBest: false,
+  muted: false,
+  deathReason: null,
+  scoreTick: 0,
+  medal: 'none',
+};
+
+export function App() {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<FlappyVoxelEngine | null>(null);
+  const [snapshot, setSnapshot] = useState<GameSnapshot>(INITIAL_SNAPSHOT);
+
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+
+    const engine = new FlappyVoxelEngine(container, (next) => {
+      setSnapshot(next);
+    });
+    engineRef.current = engine;
+
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  return (
+    <div className="game-shell">
+      <div ref={mountRef} className="canvas-container" />
+
+      <GameHud
+        snapshot={snapshot}
+        onTogglePause={() => engineRef.current?.togglePause()}
+        onToggleCamera={() => engineRef.current?.toggleCameraMode()}
+        onToggleMute={() => engineRef.current?.toggleMute()}
+      />
+
+      {snapshot.phase === 'start' && (
+        <StartOverlay
+          highScore={snapshot.highScore}
+          onStart={() => engineRef.current?.startGame()}
+        />
+      )}
+
+      {snapshot.phase === 'paused' && (
+        <PauseOverlay
+          cameraMode={snapshot.cameraMode}
+          onResume={() => engineRef.current?.togglePause()}
+          onRestart={() => engineRef.current?.restartGame()}
+          onToggleCamera={() => engineRef.current?.toggleCameraMode()}
+        />
+      )}
+
+      {snapshot.phase === 'gameover' && (
+        <GameOverCard
+          snapshot={snapshot}
+          onRestart={() => engineRef.current?.restartGame()}
+        />
+      )}
+    </div>
+  );
+}
+
+export default App;
