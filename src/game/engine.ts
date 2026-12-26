@@ -41,12 +41,16 @@ export class FlappyVoxelEngine {
   private isNewBest = false;
   private deathReason: 'pipe' | 'ground' | null = null;
   private scoreTick = 0;
+  private movingPipesActive = false;
+  private movingPipeNoticeTimer = 0;
 
   // Physics state
   private birdY: number = GAME_CONFIG.startBirdY;
   private velocityY = 0;
   private flapAnimTimer = 0;
   private lastGapY: number = GAME_CONFIG.startBirdY;
+  private movingPipeTime = 0;
+  private lastPipePhase = 0;
   private gameOverCooldown = 0;
 
   // Camera smoothing & screen shake
@@ -169,24 +173,70 @@ export class FlappyVoxelEngine {
     this.rafId = window.requestAnimationFrame(this.tick);
   }
 
-  private nextGapCenterY(): number {
-    const min = GAME_CONFIG.pipeGapMinY;
-    const max = GAME_CONFIG.pipeGapMaxY;
+  private getMovingPipeBounds(): { safeMinY: number; safeMaxY: number; amplitude: number } {
+    const halfGap = GAME_CONFIG.pipeGap * 0.5;
+    const safeMinY = Math.max(
+      GAME_CONFIG.pipeGapMinY,
+      GAME_CONFIG.groundY + halfGap + GAME_CONFIG.movingPipeSafeMargin
+    );
+    const safeMaxY = Math.min(
+      GAME_CONFIG.pipeGapMaxY,
+      GAME_CONFIG.ceilingY - halfGap - GAME_CONFIG.movingPipeSafeMargin
+    );
+    const maxAllowedAmp = Math.max(0, (safeMaxY - safeMinY) * 0.5);
+    const amplitude = Math.min(GAME_CONFIG.movingPipeAmplitude, maxAllowedAmp);
+    return { safeMinY, safeMaxY, amplitude };
+  }
+
+  private nextPipePhase(useJitter = true): number {
+    const jitter = useJitter ? Math.random() * GAME_CONFIG.movingPipePhaseJitter : 0;
+    this.lastPipePhase += GAME_CONFIG.movingPipePhaseStep + jitter;
+    return this.lastPipePhase;
+  }
+
+  private computeOscillatingGapY(pipe: PipePairEntity): number {
+    const { safeMinY, safeMaxY, amplitude } = this.getMovingPipeBounds();
+    const b = Math.max(0, Math.min(1, pipe.motionBlend));
+    const easedBlend = b * b * (3 - 2 * b);
+    const safeCenterMin = safeMinY + amplitude;
+    const safeCenterMax = safeMaxY - amplitude;
+    const clampedBase = Math.max(safeCenterMin, Math.min(safeCenterMax, pipe.baseGapCenterY));
+    const center = pipe.baseGapCenterY + (clampedBase - pipe.baseGapCenterY) * easedBlend;
+    const offset =
+      Math.sin(this.movingPipeTime * GAME_CONFIG.movingPipeSpeed + pipe.phase) *
+      amplitude *
+      easedBlend;
+    return Math.max(safeMinY, Math.min(safeMaxY, center + offset));
+  }
+
+  private nextGapCenterY(forMovingPipe = false): number {
+    let min: number = GAME_CONFIG.pipeGapMinY;
+    let max: number = GAME_CONFIG.pipeGapMaxY;
+    if (forMovingPipe) {
+      const { safeMinY, safeMaxY, amplitude } = this.getMovingPipeBounds();
+      min = safeMinY + amplitude;
+      max = safeMaxY - amplitude;
+    }
     const maxStep = GAME_CONFIG.pipeMaxStepY;
 
     const rangeMin = Math.max(min, this.lastGapY - maxStep);
     const rangeMax = Math.min(max, this.lastGapY + maxStep);
-    const y = rangeMin + Math.random() * (rangeMax - rangeMin);
+    const safeLow = Math.min(rangeMin, rangeMax);
+    const safeHigh = Math.max(rangeMin, rangeMax);
+    const y = Math.max(min, Math.min(max, safeLow + Math.random() * (safeHigh - safeLow)));
     this.lastGapY = y;
     return y;
   }
 
   private spawnInitialPipes(): void {
     this.lastGapY = GAME_CONFIG.startBirdY;
+    this.lastPipePhase = 0;
     for (let i = 0; i < PIPE_POOL_COUNT; i += 1) {
       const z = GAME_CONFIG.pipeFirstZ - i * GAME_CONFIG.pipeSpacing;
-      const gapY = i === 0 ? GAME_CONFIG.startBirdY : this.nextGapCenterY();
+      const gapY = i === 0 ? GAME_CONFIG.startBirdY : this.nextGapCenterY(false);
+      const phase = i === 0 ? 0 : this.nextPipePhase(false);
       const entity = this.pipeFactory.createPipePair(z, gapY);
+      entity.configure(z, gapY, phase, 0);
       this.scene.add(entity.group);
       this.pipes.push(entity);
     }
@@ -195,10 +245,12 @@ export class FlappyVoxelEngine {
 
   private resetPipes(): void {
     this.lastGapY = GAME_CONFIG.startBirdY;
+    this.lastPipePhase = 0;
     for (let i = 0; i < this.pipes.length; i += 1) {
       const z = GAME_CONFIG.pipeFirstZ - i * GAME_CONFIG.pipeSpacing;
-      const gapY = i === 0 ? GAME_CONFIG.startBirdY : this.nextGapCenterY();
-      this.pipes[i].configure(z, gapY);
+      const gapY = i === 0 ? GAME_CONFIG.startBirdY : this.nextGapCenterY(false);
+      const phase = i === 0 ? 0 : this.nextPipePhase(false);
+      this.pipes[i].configure(z, gapY, phase, 0);
     }
   }
 
@@ -213,6 +265,8 @@ export class FlappyVoxelEngine {
       deathReason: this.deathReason,
       scoreTick: this.scoreTick,
       medal: getMedalTier(this.score),
+      movingPipesActive: this.movingPipesActive,
+      showMovingPipesNotice: this.movingPipeNoticeTimer > 0,
     };
   }
 
@@ -303,6 +357,9 @@ export class FlappyVoxelEngine {
     this.score = 0;
     this.isNewBest = false;
     this.deathReason = null;
+    this.movingPipesActive = false;
+    this.movingPipeTime = 0;
+    this.movingPipeNoticeTimer = 0;
     this.birdY = GAME_CONFIG.startBirdY;
     this.velocityY = 0;
     this.flapAnimTimer = 0;
@@ -326,6 +383,7 @@ export class FlappyVoxelEngine {
     if (this.phase === 'gameover') return;
     this.phase = 'gameover';
     this.deathReason = reason;
+    this.movingPipeNoticeTimer = 0;
     this.gameOverCooldown = GAME_CONFIG.gameOverInputCooldown;
     this.shakeIntensity = GAME_CONFIG.hitShakeIntensity;
 
@@ -439,6 +497,16 @@ export class FlappyVoxelEngine {
     const scrollDz = GAME_CONFIG.scrollSpeed * dt;
     this.world.update(dt, GAME_CONFIG.scrollSpeed);
 
+    let shouldEmitSnapshot = false;
+    let activatedThisFrame = false;
+
+    if (this.movingPipeNoticeTimer > 0) {
+      this.movingPipeNoticeTimer = Math.max(0, this.movingPipeNoticeTimer - dt);
+      if (this.movingPipeNoticeTimer === 0) {
+        shouldEmitSnapshot = true;
+      }
+    }
+
     // Move & recycle pipes, find closest upcoming pipe
     let farthestZ = Infinity;
     for (let i = 0; i < this.pipes.length; i += 1) {
@@ -461,17 +529,32 @@ export class FlappyVoxelEngine {
           this.isNewBest = true;
           saveHighScore(this.highScore);
         }
+        if (!this.movingPipesActive && this.score >= GAME_CONFIG.movingPipesScoreThreshold) {
+          this.movingPipesActive = true;
+          this.movingPipeTime = 0;
+          this.movingPipeNoticeTimer = GAME_CONFIG.movingPipeNoticeDuration;
+          activatedThisFrame = true;
+          for (let j = 0; j < this.pipes.length; j += 1) {
+            this.pipes[j].motionBlend = 0;
+          }
+        }
         const isMilestone = this.score % 5 === 0;
         this.sound.playScore(isMilestone);
         this.particles.emitScoreSparkle(0, this.birdY, -0.5);
-        this.emitSnapshot();
+        shouldEmitSnapshot = true;
       }
 
       // Recycle pipes that passed behind camera
       if (pipe.z > GAME_CONFIG.pipeDespawnZ) {
         const newZ = farthestZ - GAME_CONFIG.pipeSpacing;
         farthestZ = newZ;
-        pipe.configure(newZ, this.nextGapCenterY());
+        const baseY = this.nextGapCenterY(this.movingPipesActive);
+        const phase = this.nextPipePhase(true);
+        const initialBlend = this.movingPipesActive ? 1 : 0;
+        pipe.configure(newZ, baseY, phase, initialBlend);
+        if (this.movingPipesActive) {
+          pipe.setGapCenterY(this.computeOscillatingGapY(pipe));
+        }
       }
 
       // Track closest unscored pipe ahead of the bird
@@ -480,6 +563,25 @@ export class FlappyVoxelEngine {
           nextPipe = pipe;
         }
       }
+    }
+
+    // Apply smooth delta-time vertical oscillation once score >= 50
+    if (this.movingPipesActive) {
+      if (!activatedThisFrame) {
+        this.movingPipeTime += dt;
+      }
+      const rampStep = dt / Math.max(0.01, GAME_CONFIG.movingPipeRampDuration);
+      for (let i = 0; i < this.pipes.length; i += 1) {
+        const pipe = this.pipes[i];
+        if (!activatedThisFrame && pipe.motionBlend < 1) {
+          pipe.motionBlend = Math.min(1, pipe.motionBlend + rampStep);
+        }
+        pipe.setGapCenterY(this.computeOscillatingGapY(pipe));
+      }
+    }
+
+    if (shouldEmitSnapshot) {
+      this.emitSnapshot();
     }
 
     // Update gap reticle glow & alignment color cue

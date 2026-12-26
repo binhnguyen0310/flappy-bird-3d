@@ -13,7 +13,7 @@ export function GameHud({
   onToggleCamera,
   onToggleMute,
 }: GameHudProps) {
-  const { phase, score, cameraMode, muted, scoreTick } = snapshot;
+  const { phase, score, cameraMode, muted, scoreTick, showMovingPipesNotice } = snapshot;
   const isDebug = cameraMode === 'debug-2d';
   const showScore = phase === 'playing' || phase === 'paused';
 
@@ -42,6 +42,11 @@ export function GameHud({
           <div key={scoreTick} className="hud-score score-pop">
             {score}
           </div>
+          {showMovingPipesNotice && (
+            <div className="moving-pipes-notice" role="status">
+              Cột di chuyển!
+            </div>
+          )}
           {isDebug && <div className="debug-pill">HITBOX: SPHERE + AABB</div>}
         </div>
       )}

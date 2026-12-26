@@ -35,4 +35,6 @@ export interface GameSnapshot {
   deathReason: 'pipe' | 'ground' | null;
   scoreTick: number; // Increments on each score to trigger HUD pop animation
   medal: MedalTier;
+  movingPipesActive: boolean;
+  showMovingPipesNotice: boolean;
 }

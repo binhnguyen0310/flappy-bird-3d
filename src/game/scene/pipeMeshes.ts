@@ -5,10 +5,14 @@ import type { VoxelTextureSet } from './textures';
 export interface PipePairEntity {
   group: THREE.Group;
   z: number;
+  baseGapCenterY: number;
   gapCenterY: number;
+  phase: number;
+  motionBlend: number;
   scored: boolean;
   updateVisuals: (elapsed: number, isNext: boolean, isAligned: boolean) => void;
-  configure: (z: number, gapCenterY: number) => void;
+  configure: (z: number, gapCenterY: number, phase?: number, motionBlend?: number) => void;
+  setGapCenterY: (gapCenterY: number) => void;
   setDebugVisible: (visible: boolean) => void;
   dispose: () => void;
 }
@@ -188,20 +192,29 @@ export class PipeFactory {
     const entity: PipePairEntity = {
       group,
       z: initialZ,
+      baseGapCenterY: initialGapY,
       gapCenterY: initialGapY,
+      phase: 0,
+      motionBlend: 0,
       scored: false,
-      configure: (z: number, gapCenterY: number) => {
-        entity.z = z;
+      setGapCenterY: (gapCenterY: number) => {
         entity.gapCenterY = gapCenterY;
-        entity.scored = false;
-
-        group.position.set(0, 0, z);
         bottomGroup.position.y = gapCenterY - halfGap;
         topGroup.position.y = gapCenterY + halfGap;
         reticleGroup.position.y = gapCenterY;
 
         debugBottom.position.y = gapCenterY - halfGap - this.pipeHeight * 0.5;
         debugTop.position.y = gapCenterY + halfGap + this.pipeHeight * 0.5;
+      },
+      configure: (z: number, gapCenterY: number, phase = 0, motionBlend = 0) => {
+        entity.z = z;
+        entity.baseGapCenterY = gapCenterY;
+        entity.phase = phase;
+        entity.motionBlend = motionBlend;
+        entity.scored = false;
+
+        group.position.set(0, 0, z);
+        entity.setGapCenterY(gapCenterY);
       },
       updateVisuals: (elapsed: number, isNext: boolean, isAligned: boolean) => {
         const pulse = 0.5 + 0.5 * Math.sin(elapsed * 5.2);

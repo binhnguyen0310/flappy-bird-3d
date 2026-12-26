@@ -30,6 +30,16 @@ export const GAME_CONFIG = {
   pipeGapMaxY: 11.4, // Highest allowed gap center Y
   pipeMaxStepY: 4.2, // Max vertical delta between consecutive gap centers
 
+  // === Moving Pipes (activates at score >= 50) ===
+  movingPipesScoreThreshold: 50, // Score milestone to enable vertical pipe oscillation
+  movingPipeAmplitude: 1.85, // Max vertical oscillation offset from base gap center (units)
+  movingPipeSpeed: 1.75, // Sine wave angular frequency (rad/s)
+  movingPipePhaseStep: 1.25, // Base phase offset between consecutive pipe pairs (rad)
+  movingPipePhaseJitter: 0.7, // Extra random phase variation per recycled pipe (rad)
+  movingPipeRampDuration: 1.4, // Smooth ease-in duration when active pipes start moving (s)
+  movingPipeSafeMargin: 1.15, // Extra clearance from ground/ceiling for the gap opening
+  movingPipeNoticeDuration: 2.6, // Toast notification duration when reaching the threshold (s)
+
   // === Depth & Fog ===
   fogColor: '#bfe2ff',
   skyTopColor: '#4fa3f7',

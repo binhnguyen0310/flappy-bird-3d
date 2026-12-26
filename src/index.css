@@ -195,6 +195,32 @@ body,
   box-shadow: 0 2px 0 rgba(0, 0, 0, 0.35);
 }
 
+.moving-pipes-notice {
+  padding: 5px 12px;
+  font-family: var(--font-display);
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #261900;
+  background: linear-gradient(180deg, #ffe259 0%, #ffb72b 100%);
+  border: 2px solid #5c3a00;
+  border-bottom: 4px solid #3f2700;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
+  animation: movingNoticePop 0.34s cubic-bezier(0.2, 1.35, 0.35, 1);
+}
+
+@keyframes movingNoticePop {
+  0% {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.84);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .hud-bottom-hint {
   position: absolute;
   bottom: 14px;

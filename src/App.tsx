@@ -16,6 +16,8 @@ const INITIAL_SNAPSHOT: GameSnapshot = {
   deathReason: null,
   scoreTick: 0,
   medal: 'none',
+  movingPipesActive: false,
+  showMovingPipesNotice: false,
 };
 
 export function App() {
