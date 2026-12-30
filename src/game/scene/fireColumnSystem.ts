@@ -382,6 +382,20 @@ export class FireColumnSystem {
     return false;
   }
 
+  /**
+   * Cancels any active or telegraphing fire column inside [minZ, maxZ]
+   * so reviving never places the bird inside a burning pillar.
+   */
+  public clearNearbyHazards(minZ: number, maxZ: number): void {
+    for (let i = this.columns.length - 1; i >= 0; i -= 1) {
+      const col = this.columns[i];
+      if (col.z >= minZ && col.z <= maxZ) {
+        this.disposeColumn(col);
+        this.columns.splice(i, 1);
+      }
+    }
+  }
+
   public clear(): void {
     this.pendingTriggers.length = 0;
     for (let i = 0; i < this.columns.length; i += 1) {

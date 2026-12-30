@@ -114,6 +114,18 @@ export const GAME_CONFIG = {
   hitShakeDecay: 8.5,
   fireShakeIntensity: 0.34,
   gameOverInputCooldown: 0.35, // Prevent accidental instant restart on impact tap
+
+  // === 1-Time Revive ===
+  revivesPerRun: 1,
+  reviveHoverDuration: 0.5, // Brief safe hover buffer before gravity resumes (s)
+  reviveInvincibilityDuration: 1.5, // Full collision immunity window from revive (s)
+  revivePipeSafeBackOffset: 5.5, // Keep overlapping pipes safely ahead of bird on revive
+  reviveHazardClearZMin: -18, // Clear approaching hazards in front of bird (-Z)
+  reviveHazardClearZMax: 10, // Clear hazards behind/overlapping bird (+Z)
+
+  // === Slow Motion Toggle ===
+  defaultTimeScale: 1.0,
+  slowTimeScale: 0.5,
 } as const;
 
 export const STORAGE_KEYS = {

@@ -1,4 +1,4 @@
-export type GamePhase = 'start' | 'playing' | 'paused' | 'gameover' | 'victory';
+export type GamePhase = 'start' | 'playing' | 'paused' | 'revive' | 'gameover' | 'victory';
 
 export type CameraMode = 'third-person' | 'debug-2d';
 
@@ -64,5 +64,10 @@ export interface GameSnapshot {
   fireColumnsSpawned: number;
   fireColumnsTotal: number;
   activeCharacter: CharacterId | null;
+  revivesRemaining: number;
+  maxRevives: number;
+  reviveHoverTimer: number;
+  invincibleActive: boolean;
+  timeScale: number;
 }
 

@@ -748,6 +748,98 @@ body,
   color: #291800;
 }
 
+/* === Slow-Motion Toggle & Revive Badge === */
+.hud-btn.speed-toggle {
+  min-width: 62px;
+  justify-content: center;
+}
+
+.hud-btn.speed-toggle.is-slow {
+  background: rgba(14, 92, 112, 0.92);
+  border-color: #5efaff;
+  border-bottom-color: #094152;
+  color: #fff59d;
+  box-shadow: 0 0 14px rgba(94, 250, 255, 0.45);
+}
+
+.revive-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 40px;
+  padding: 0 10px;
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  border-bottom: 4px solid rgba(0, 0, 0, 0.45);
+  background: rgba(16, 28, 34, 0.72);
+  backdrop-filter: blur(6px);
+}
+
+.revive-badge.has-revive {
+  color: #ff7aa8;
+  border-color: rgba(255, 102, 158, 0.72);
+  background: rgba(68, 16, 36, 0.8);
+}
+
+.revive-badge.is-empty {
+  color: #8ea1a8;
+  opacity: 0.7;
+}
+
+.invincible-pill {
+  padding: 4px 11px;
+  font-family: var(--font-display);
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #04252e;
+  background: linear-gradient(90deg, #5efaff 0%, #fff176 100%);
+  border: 2px solid #0e5868;
+  box-shadow: 0 3px 12px rgba(94, 250, 255, 0.45);
+  animation: pulseGlow 0.35s ease-in-out infinite alternate;
+}
+
+.invincible-pill.is-hover {
+  background: linear-gradient(90deg, #ff7aa8 0%, #ffe57f 100%);
+  color: #2e0917;
+  border-color: #7d1d41;
+}
+
+/* === Revive Card === */
+.revive-panel {
+  max-width: 420px;
+  border-color: #ff7aa8;
+  border-top-color: #ffc7dc;
+}
+
+.chip-revive {
+  background: #ff4f8b;
+  color: #fff8fa;
+  animation: pulseGlow 0.75s ease-in-out infinite alternate;
+}
+
+.revive-desc {
+  margin: -6px auto 16px;
+  max-width: 340px;
+  font-size: 0.88rem;
+  line-height: 1.48;
+  color: #dbecef;
+}
+
+.revive-desc strong {
+  color: #ffe878;
+}
+
+.btn-revive {
+  background: linear-gradient(180deg, #ff6fa3 0%, #e02d6f 100%);
+  border-top-color: #ffc2d8;
+  border-bottom-color: #7d133a;
+  color: #ffffff;
+}
+
 @media (max-width: 520px) {
   .hud-bottom-hint {
     display: none;
@@ -768,6 +860,12 @@ body,
   .hud-btn {
     height: 36px;
     padding: 0 9px;
+    font-size: 0.72rem;
+  }
+
+  .revive-badge {
+    height: 36px;
+    padding: 0 8px;
     font-size: 0.72rem;
   }
 

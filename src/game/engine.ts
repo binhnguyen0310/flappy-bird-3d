@@ -53,7 +53,7 @@ export class FlappyVoxelEngine {
   private movingPipesActive = false;
   private movingPipeNoticeTimer = 0;
 
-  // Physics state
+  // Physics & timing state
   private birdY: number = GAME_CONFIG.startBirdY;
   private velocityY = 0;
   private flapAnimTimer = 0;
@@ -61,6 +61,11 @@ export class FlappyVoxelEngine {
   private movingPipeTime = 0;
   private lastPipePhase = 0;
   private gameOverCooldown = 0;
+  private revivesRemaining: number = GAME_CONFIG.revivesPerRun;
+  private reviveHoverTimer = 0;
+  private invincibilityTimer = 0;
+  private timeScale: number = GAME_CONFIG.defaultTimeScale;
+  private gameElapsed = 0;
 
   // Camera smoothing & screen shake
   private readonly camCurrentPos = new THREE.Vector3();
@@ -313,6 +318,11 @@ export class FlappyVoxelEngine {
       fireColumnsSpawned: this.progression ? this.progression.getFireColumnsSpawned() : 0,
       fireColumnsTotal: GAME_CONFIG.fireColumnTotalCount,
       activeCharacter: this.ambush ? this.ambush.getActiveCharacterId() : null,
+      revivesRemaining: this.revivesRemaining,
+      maxRevives: GAME_CONFIG.revivesPerRun,
+      reviveHoverTimer: this.reviveHoverTimer,
+      invincibleActive: this.invincibilityTimer > 0,
+      timeScale: this.timeScale,
     };
   }
 
@@ -365,6 +375,100 @@ export class FlappyVoxelEngine {
     this.emitSnapshot();
   }
 
+  public toggleSlowMotion(): void {
+    this.timeScale =
+      this.timeScale < 1 ? GAME_CONFIG.defaultTimeScale : GAME_CONFIG.slowTimeScale;
+    this.sound.unlock();
+    this.sound.playClick();
+    this.emitSnapshot();
+  }
+
+  /**
+   * Uses the player's single revive for this run:
+   * - Preserves exact score, roadmap stage, moving pipe state, and character rotation
+   * - Moves bird to a safe central altitude & pushes overlapping pipes back without re-scoring
+   * - Clears nearby projectiles & active/telegraphing fire columns
+   * - Grants 0.5s hover reaction buffer + 1.5s full collision immunity
+   */
+  public reviveGame(): void {
+    if (this.phase !== 'revive' || this.revivesRemaining <= 0) return;
+    this.sound.unlock();
+
+    this.revivesRemaining = Math.max(0, this.revivesRemaining - 1);
+    this.deathReason = null;
+    this.deathDetail = null;
+    this.shakeIntensity = 0;
+    this.gameOverCooldown = 0;
+
+    // 1. Find closest upcoming unscored pipe (or closest pipe near z=0) for safe gap height
+    let targetPipe: PipePairEntity | null = null;
+    for (let i = 0; i < this.pipes.length; i += 1) {
+      const p = this.pipes[i];
+      if (!p.scored && (!targetPipe || p.z > targetPipe.z)) {
+        targetPipe = p;
+      }
+    }
+
+    const minSafeY = GAME_CONFIG.groundY + 2.8;
+    const maxSafeY = GAME_CONFIG.ceilingY - 2.8;
+    const safeY = targetPipe
+      ? Math.max(minSafeY, Math.min(maxSafeY, targetPipe.gapCenterY))
+      : GAME_CONFIG.startBirdY;
+
+    // 2. If any pipe is overlapping/right beside z=0, push ALL pipes uniformly back along -Z
+    //    (pipe.scored flags stay untouched so no pipe can ever double-score!)
+    const dangerFrontZ = -(GAME_CONFIG.pipeDepth * 0.5 + GAME_CONFIG.revivePipeSafeBackOffset);
+    const dangerRearZ = GAME_CONFIG.pipeDepth * 0.5 + 1.6;
+    let maxBackShift = 0;
+    for (let i = 0; i < this.pipes.length; i += 1) {
+      const p = this.pipes[i];
+      if (p.z > dangerFrontZ && p.z < dangerRearZ) {
+        const needed = p.z - dangerFrontZ;
+        if (needed > maxBackShift) maxBackShift = needed;
+      }
+    }
+    if (maxBackShift > 0) {
+      for (let i = 0; i < this.pipes.length; i += 1) {
+        this.pipes[i].z -= maxBackShift;
+        this.pipes[i].group.position.z = this.pipes[i].z;
+      }
+    }
+
+    // 3. Clear immediate projectile & fire column threats around the revive spot
+    this.ambush.clearNearbyHazards(
+      GAME_CONFIG.reviveHazardClearZMin,
+      GAME_CONFIG.reviveHazardClearZMax
+    );
+    this.fireColumns.clearNearbyHazards(
+      GAME_CONFIG.reviveHazardClearZMin,
+      GAME_CONFIG.reviveHazardClearZMax
+    );
+
+    // 4. Reset bird velocity, grant 0.5s hover buffer + 1.5s invincibility shield
+    this.birdY = safeY;
+    this.velocityY = 0;
+    this.flapAnimTimer = 0;
+    this.reviveHoverTimer = GAME_CONFIG.reviveHoverDuration;
+    this.invincibilityTimer = GAME_CONFIG.reviveInvincibilityDuration;
+
+    this.bird.root.position.set(0, this.birdY, 0);
+    this.bird.setInvincible(true, this.elapsed);
+    this.particles.emitScoreSparkle(0, this.birdY, 0);
+    this.sound.playRevive();
+
+    this.phase = 'playing';
+    this.lastTimestamp = performance.now();
+    this.emitSnapshot();
+  }
+
+  public declineRevive(): void {
+    if (this.phase !== 'revive') return;
+    this.phase = 'gameover';
+    this.gameOverCooldown = GAME_CONFIG.gameOverInputCooldown;
+    this.sound.playClick();
+    this.emitSnapshot();
+  }
+
   /**
    * Handles starting inside a mid-game roadmap stage when DEBUG_START_SCORE > 0.
    */
@@ -396,7 +500,18 @@ export class FlappyVoxelEngine {
       this.startGame();
       return;
     }
+    if (this.phase === 'revive' && this.gameOverCooldown <= 0) {
+      this.reviveGame();
+      return;
+    }
     if (this.phase === 'playing') {
+      // Pressing flap during the 0.5s revive hover ends the buffer immediately and flaps cleanly
+      if (this.reviveHoverTimer > 0) {
+        this.reviveHoverTimer = 0;
+        this.performFlap();
+        this.emitSnapshot();
+        return;
+      }
       this.performFlap();
       return;
     }
@@ -450,6 +565,10 @@ export class FlappyVoxelEngine {
     this.flapAnimTimer = 0;
     this.shakeIntensity = 0;
     this.gameOverCooldown = 0;
+    this.revivesRemaining = GAME_CONFIG.revivesPerRun;
+    this.reviveHoverTimer = 0;
+    this.invincibilityTimer = 0;
+    this.gameElapsed = 0;
 
     this.ambush.clear();
     this.fireColumns.clear();
@@ -475,6 +594,9 @@ export class FlappyVoxelEngine {
     this.deathDetail = null;
     this.movingPipesActive = false;
     this.movingPipeNoticeTimer = 0;
+    this.reviveHoverTimer = 0;
+    this.invincibilityTimer = 0;
+    this.bird.setInvincible(false, 0);
     this.progression.clearNotice();
     this.gameOverCooldown = GAME_CONFIG.gameOverInputCooldown;
     this.velocityY = 0;
@@ -499,12 +621,13 @@ export class FlappyVoxelEngine {
   }
 
   private triggerGameOver(reason: Exclude<DeathReason, null>, detail: string | null = null): void {
-    if (this.phase === 'gameover' || this.phase === 'victory') return;
-    this.phase = 'gameover';
+    if (this.phase === 'gameover' || this.phase === 'victory' || this.phase === 'revive') return;
+
     this.deathReason = reason;
     this.deathDetail = detail;
-    this.movingPipeNoticeTimer = 0;
-    this.progression.clearNotice();
+    this.reviveHoverTimer = 0;
+    this.invincibilityTimer = 0;
+    this.bird.setInvincible(false, 0);
     this.gameOverCooldown = GAME_CONFIG.gameOverInputCooldown;
     this.shakeIntensity = GAME_CONFIG.hitShakeIntensity;
 
@@ -522,6 +645,15 @@ export class FlappyVoxelEngine {
       this.highScore = this.score;
       this.isNewBest = true;
       saveHighScore(this.highScore);
+    }
+
+    // First death in this run offers 1-time Revive! Second death goes straight to Game Over.
+    if (this.revivesRemaining > 0) {
+      this.phase = 'revive';
+    } else {
+      this.movingPipeNoticeTimer = 0;
+      this.progression.clearNotice();
+      this.phase = 'gameover';
     }
 
     this.emitSnapshot();
@@ -621,16 +753,43 @@ export class FlappyVoxelEngine {
   }
 
   private updateGameplay(dt: number): boolean {
-    // Bird physics
-    this.velocityY += GAME_CONFIG.gravity * dt;
-    this.velocityY = Math.max(GAME_CONFIG.maxFallSpeed, Math.min(GAME_CONFIG.maxRiseSpeed, this.velocityY));
-    this.birdY += this.velocityY * dt;
+    let shouldEmitSnapshot = this.progression.update(dt);
+
+    // Invincibility window (1.5s from revive)
+    if (this.invincibilityTimer > 0) {
+      this.invincibilityTimer = Math.max(0, this.invincibilityTimer - dt);
+      if (this.invincibilityTimer === 0) {
+        shouldEmitSnapshot = true;
+      }
+    }
+    const isInvincible = this.invincibilityTimer > 0;
+
+    // 0.5s revive hover reaction buffer: bird stays safely airborne with zero gravity drag
+    if (this.reviveHoverTimer > 0) {
+      this.reviveHoverTimer = Math.max(0, this.reviveHoverTimer - dt);
+      this.velocityY = 0;
+      if (this.reviveHoverTimer === 0) {
+        shouldEmitSnapshot = true;
+      }
+    } else {
+      // Bird physics
+      this.velocityY += GAME_CONFIG.gravity * dt;
+      this.velocityY = Math.max(GAME_CONFIG.maxFallSpeed, Math.min(GAME_CONFIG.maxRiseSpeed, this.velocityY));
+      this.birdY += this.velocityY * dt;
+    }
 
     // Ceiling clamp (prevents flying off-screen over the pipes)
     const ceilingLimit = GAME_CONFIG.ceilingY - GAME_CONFIG.birdRadius;
     if (this.birdY > ceilingLimit) {
       this.birdY = ceilingLimit;
       if (this.velocityY > 0) this.velocityY = 0;
+    }
+
+    // Floor safety clamp during invincibility so player cannot fall through ground
+    const floorLimit = GAME_CONFIG.groundY + GAME_CONFIG.birdRadius;
+    if (isInvincible && this.birdY < floorLimit) {
+      this.birdY = floorLimit;
+      if (this.velocityY < 0) this.velocityY = 0;
     }
 
     if (this.flapAnimTimer > 0) {
@@ -641,7 +800,6 @@ export class FlappyVoxelEngine {
     const scrollDz = GAME_CONFIG.scrollSpeed * dt;
     this.world.update(dt, GAME_CONFIG.scrollSpeed);
 
-    let shouldEmitSnapshot = this.progression.update(dt);
     let activatedThisFrame = false;
 
     if (this.movingPipeNoticeTimer > 0) {
@@ -785,7 +943,7 @@ export class FlappyVoxelEngine {
       const pipe = this.pipes[i];
       const isNext = pipe === nextPipe;
       const aligned = isNext && isAlignedWithGap(this.birdY, pipe.gapCenterY);
-      pipe.updateVisuals(this.elapsed, isNext, aligned);
+      pipe.updateVisuals(this.gameElapsed, isNext, aligned);
     }
 
     const birdSphere = {
@@ -795,36 +953,39 @@ export class FlappyVoxelEngine {
       radius: GAME_CONFIG.birdRadius,
     };
     const pipeZs = this.getPipeZs();
+    const checkCollisions = !isInvincible;
 
-    // Update ambush characters & projectiles (real-time 3D hitbox checks)
-    const projHit = this.ambush.update(dt, birdSphere, pipeZs, true);
+    // Update ambush characters & projectiles (real-time 3D hitbox checks, skipped during revive immunity)
+    const projHit = this.ambush.update(dt, birdSphere, pipeZs, checkCollisions);
     if (projHit) {
       this.triggerGameOver('projectile', projHit.detail);
       return true;
     }
 
     // Update final climax fire columns (0.5s telegraph then real-time AABB hitbox)
-    const fireHit = this.fireColumns.update(dt, birdSphere, pipeZs, true);
+    const fireHit = this.fireColumns.update(dt, birdSphere, pipeZs, checkCollisions);
     if (fireHit) {
       this.triggerGameOver('fire', 'Bị cột lửa thiêu trúng!');
       return true;
     }
 
-    // Collision check: Ground
-    if (isGroundCollision(this.birdY)) {
-      this.triggerGameOver('ground');
-      return true;
-    }
-
-    // Collision check: Pipes (Sphere vs AABB)
-    for (let i = 0; i < this.pipes.length; i += 1) {
-      const pipe = this.pipes[i];
-      // Fast Z-axis broadphase
-      if (Math.abs(pipe.z) > GAME_CONFIG.pipeDepth * 0.5 + GAME_CONFIG.birdRadius + 0.2) continue;
-      const bounds = computePipeBounds(pipe.z, pipe.gapCenterY);
-      if (sphereIntersectsAABB(birdSphere, bounds.top) || sphereIntersectsAABB(birdSphere, bounds.bottom)) {
-        this.triggerGameOver('pipe');
+    if (checkCollisions) {
+      // Collision check: Ground
+      if (isGroundCollision(this.birdY)) {
+        this.triggerGameOver('ground');
         return true;
+      }
+
+      // Collision check: Pipes (Sphere vs AABB)
+      for (let i = 0; i < this.pipes.length; i += 1) {
+        const pipe = this.pipes[i];
+        // Fast Z-axis broadphase
+        if (Math.abs(pipe.z) > GAME_CONFIG.pipeDepth * 0.5 + GAME_CONFIG.birdRadius + 0.2) continue;
+        const bounds = computePipeBounds(pipe.z, pipe.gapCenterY);
+        if (sphereIntersectsAABB(birdSphere, bounds.top) || sphereIntersectsAABB(birdSphere, bounds.bottom)) {
+          this.triggerGameOver('pipe');
+          return true;
+        }
       }
     }
 
@@ -837,6 +998,7 @@ export class FlappyVoxelEngine {
     const rawDt = (now - this.lastTimestamp) / 1000;
     this.lastTimestamp = now;
     const dt = Math.min(Math.max(rawDt, 0.0001), 0.05);
+    const scaledDt = dt * this.timeScale;
 
     if (this.phase !== 'paused') {
       this.elapsed += dt;
@@ -859,21 +1021,35 @@ export class FlappyVoxelEngine {
 
       this.bird.root.position.set(0, this.birdY, 0);
       this.bird.updateAnimation(dt, this.elapsed, 0, 0, false, false, this.birdY);
+      this.bird.setInvincible(false, this.elapsed);
       this.particles.update(dt, GAME_CONFIG.scrollSpeed * 0.48, true);
     } else if (this.phase === 'playing') {
-      const ended = this.updateGameplay(dt);
+      // Single unified scaledDelta drives bird, map, pipes, ambush, fire columns & particles
+      this.gameElapsed += scaledDt;
+      const ended = this.updateGameplay(scaledDt);
       const isVictory = this.phase === ('victory' as GamePhase);
+      const isReviveWait = this.phase === ('revive' as GamePhase);
       this.bird.root.position.set(0, this.birdY, 0);
       this.bird.updateAnimation(
-        dt,
-        this.elapsed,
+        scaledDt,
+        this.gameElapsed,
         this.velocityY,
         this.flapAnimTimer,
-        !ended && !isVictory,
+        !ended && !isVictory && !isReviveWait,
         ended && !isVictory,
         this.birdY
       );
-      this.particles.update(dt, GAME_CONFIG.scrollSpeed, !ended && !isVictory);
+      this.bird.setInvincible(!ended && this.invincibilityTimer > 0, this.elapsed);
+      this.particles.update(scaledDt, GAME_CONFIG.scrollSpeed, !ended && !isVictory && !isReviveWait);
+    } else if (this.phase === 'revive') {
+      if (this.gameOverCooldown > 0) {
+        this.gameOverCooldown = Math.max(0, this.gameOverCooldown - dt);
+      }
+      // Pause the world neatly while player decides to Revive (1/1) or Skip
+      this.bird.root.position.set(0, this.birdY, 0);
+      this.bird.updateAnimation(dt, this.elapsed, this.velocityY, 0, false, true, this.birdY);
+      this.bird.setInvincible(false, this.elapsed);
+      this.particles.update(dt * 0.35, 0, false);
     } else if (this.phase === 'victory') {
       if (this.gameOverCooldown > 0) {
         this.gameOverCooldown = Math.max(0, this.gameOverCooldown - dt);
@@ -882,6 +1058,7 @@ export class FlappyVoxelEngine {
       this.birdY = 7.4 + Math.sin(this.elapsed * 3.2) * 0.36;
       this.bird.root.position.set(0, this.birdY, 0);
       this.bird.updateAnimation(dt, this.elapsed, 0, 0, false, false, this.birdY);
+      this.bird.setInvincible(false, this.elapsed);
       this.victoryScene.update(dt);
       this.particles.update(dt, 0, false);
     } else if (this.phase === 'gameover') {
@@ -896,6 +1073,7 @@ export class FlappyVoxelEngine {
       }
       this.bird.root.position.set(0, this.birdY, 0);
       this.bird.updateAnimation(dt, this.elapsed, this.velocityY, 0, false, true, this.birdY);
+      this.bird.setInvincible(false, this.elapsed);
       this.particles.update(dt, 0, false);
     }
 
@@ -921,6 +1099,22 @@ export class FlappyVoxelEngine {
       case 'KeyW':
         event.preventDefault();
         this.flap();
+        break;
+      case 'Enter':
+        if (this.phase === 'revive' && this.gameOverCooldown <= 0) {
+          event.preventDefault();
+          this.reviveGame();
+        }
+        break;
+      case 'Escape':
+        if (this.phase === 'revive') {
+          event.preventDefault();
+          this.declineRevive();
+        }
+        break;
+      case 'KeyT':
+        event.preventDefault();
+        this.toggleSlowMotion();
         break;
       case 'KeyV':
         event.preventDefault();

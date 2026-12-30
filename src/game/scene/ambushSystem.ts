@@ -583,6 +583,27 @@ export class AmbushSystem {
     return null;
   }
 
+  /**
+   * Removes active projectiles and close-by ambush actors inside [minZ, maxZ]
+   * so reviving never drops the player directly into an incoming hit.
+   */
+  public clearNearbyHazards(minZ: number, maxZ: number): void {
+    for (let i = this.projectiles.length - 1; i >= 0; i -= 1) {
+      const z = this.projectiles[i].pos.z;
+      if (z >= minZ && z <= maxZ) {
+        this.disposeProjectile(this.projectiles[i]);
+        this.projectiles.splice(i, 1);
+      }
+    }
+    for (let i = this.actors.length - 1; i >= 0; i -= 1) {
+      const actor = this.actors[i];
+      if (!actor.hasThrown && actor.z >= minZ - 8 && actor.z <= maxZ) {
+        this.disposeActor(actor);
+        this.actors.splice(i, 1);
+      }
+    }
+  }
+
   public clear(): void {
     for (let i = 0; i < this.actors.length; i += 1) {
       this.disposeActor(this.actors[i]);

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud';
 import { GameOverCard } from './components/GameOverCard';
 import { PauseOverlay } from './components/PauseOverlay';
+import { ReviveCard } from './components/ReviveCard';
 import { StartOverlay } from './components/StartOverlay';
 import { VictoryOverlay } from './components/VictoryOverlay';
 import { GAME_CONFIG } from './game/config';
@@ -26,6 +27,11 @@ const INITIAL_SNAPSHOT: GameSnapshot = {
   fireColumnsSpawned: 0,
   fireColumnsTotal: GAME_CONFIG.fireColumnTotalCount,
   activeCharacter: null,
+  revivesRemaining: GAME_CONFIG.revivesPerRun,
+  maxRevives: GAME_CONFIG.revivesPerRun,
+  reviveHoverTimer: 0,
+  invincibleActive: false,
+  timeScale: GAME_CONFIG.defaultTimeScale,
 };
 
 export function App() {
@@ -57,6 +63,7 @@ export function App() {
         onTogglePause={() => engineRef.current?.togglePause()}
         onToggleCamera={() => engineRef.current?.toggleCameraMode()}
         onToggleMute={() => engineRef.current?.toggleMute()}
+        onToggleSlowMotion={() => engineRef.current?.toggleSlowMotion()}
       />
 
       {snapshot.phase === 'start' && (
@@ -72,6 +79,15 @@ export function App() {
           onResume={() => engineRef.current?.togglePause()}
           onRestart={() => engineRef.current?.restartGame()}
           onToggleCamera={() => engineRef.current?.toggleCameraMode()}
+        />
+      )}
+
+      {snapshot.phase === 'revive' && (
+        <ReviveCard
+          snapshot={snapshot}
+          onRevive={() => engineRef.current?.reviveGame()}
+          onDecline={() => engineRef.current?.declineRevive()}
+          onRestart={() => engineRef.current?.restartGame()}
         />
       )}
 

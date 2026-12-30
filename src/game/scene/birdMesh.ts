@@ -19,6 +19,7 @@ export interface VoxelBird {
     birdY: number
   ) => void;
   setDebugVisible: (visible: boolean) => void;
+  setInvincible: (active: boolean, elapsed: number) => void;
   reset: (y: number) => void;
   dispose: () => void;
 }
@@ -148,9 +149,46 @@ export function createVoxelBird(): VoxelBird {
   debugSphere.visible = false;
   root.add(debugSphere);
 
+  // Glowing translucent shield shell displayed during revive invincibility
+  const shieldGeo = trackGeo(new THREE.BoxGeometry(1.52, 1.48, 1.62));
+  const shieldMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: '#5efaff',
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    })
+  );
+  const shieldShell = new THREE.Mesh(shieldGeo, shieldMat);
+  shieldShell.visible = false;
+  root.add(shieldShell);
+
+  const shieldEdgeGeo = trackGeo(new THREE.EdgesGeometry(shieldGeo));
+  const shieldEdgeMat = trackMat(
+    new THREE.LineBasicMaterial({
+      color: '#fff176',
+      transparent: true,
+      opacity: 0,
+    })
+  );
+  const shieldEdges = new THREE.LineSegments(shieldEdgeGeo, shieldEdgeMat);
+  shieldEdges.visible = false;
+  root.add(shieldEdges);
+
+  // Track bird body standard materials for crisp blinking during invincibility
+  const birdBodyMaterials: THREE.MeshStandardMaterial[] = [];
+  bodyGroup.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial) {
+      if (!birdBodyMaterials.includes(obj.material)) {
+        birdBodyMaterials.push(obj.material);
+      }
+    }
+  });
+
   let currentPitch = 0;
   let currentRoll = 0;
   let wingPhase = 0;
+  let wasInvincible = false;
 
   const updateAnimation = (
     dt: number,
@@ -232,6 +270,45 @@ export function createVoxelBird(): VoxelBird {
     debugSphere.visible = visible;
   };
 
+  const setInvincible = (active: boolean, elapsed: number): void => {
+    if (!active) {
+      if (wasInvincible) {
+        wasInvincible = false;
+        shieldShell.visible = false;
+        shieldEdges.visible = false;
+        shieldMat.opacity = 0;
+        shieldEdgeMat.opacity = 0;
+        for (let i = 0; i < birdBodyMaterials.length; i += 1) {
+          birdBodyMaterials[i].transparent = false;
+          birdBodyMaterials[i].opacity = 1;
+          birdBodyMaterials[i].emissive.set('#000000');
+          birdBodyMaterials[i].emissiveIntensity = 0;
+        }
+      }
+      return;
+    }
+
+    wasInvincible = true;
+    const pulse = 0.5 + 0.5 * Math.sin(elapsed * 22);
+    const shieldScale = 0.98 + pulse * 0.12;
+    shieldShell.visible = true;
+    shieldEdges.visible = true;
+    shieldShell.scale.setScalar(shieldScale);
+    shieldEdges.scale.setScalar(shieldScale * 1.03);
+    shieldShell.rotation.y = elapsed * 2.4;
+    shieldEdges.rotation.y = -elapsed * 2.0;
+    shieldMat.opacity = 0.14 + pulse * 0.14;
+    shieldEdgeMat.opacity = 0.55 + pulse * 0.4;
+
+    const blinkOpacity = 0.45 + 0.55 * pulse;
+    for (let i = 0; i < birdBodyMaterials.length; i += 1) {
+      birdBodyMaterials[i].transparent = true;
+      birdBodyMaterials[i].opacity = blinkOpacity;
+      birdBodyMaterials[i].emissive.set('#4ef2ff');
+      birdBodyMaterials[i].emissiveIntensity = 0.22 + pulse * 0.35;
+    }
+  };
+
   const reset = (y: number): void => {
     root.position.set(0, y, 0);
     bodyGroup.rotation.set(0, 0, 0);
@@ -241,6 +318,7 @@ export function createVoxelBird(): VoxelBird {
     currentPitch = 0;
     currentRoll = 0;
     wingPhase = 0;
+    setInvincible(false, 0);
   };
 
   const dispose = (): void => {
@@ -258,6 +336,7 @@ export function createVoxelBird(): VoxelBird {
     groundShadow,
     updateAnimation,
     setDebugVisible,
+    setInvincible,
     reset,
     dispose,
   };
