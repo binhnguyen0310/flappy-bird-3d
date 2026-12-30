@@ -13,9 +13,31 @@ export function GameHud({
   onToggleCamera,
   onToggleMute,
 }: GameHudProps) {
-  const { phase, score, cameraMode, muted, scoreTick, showMovingPipesNotice } = snapshot;
+  const {
+    phase,
+    score,
+    cameraMode,
+    muted,
+    scoreTick,
+    stage,
+    stageNotice,
+    showMovingPipesNotice,
+    fireColumnsSpawned,
+    fireColumnsTotal,
+  } = snapshot;
   const isDebug = cameraMode === 'debug-2d';
   const showScore = phase === 'playing' || phase === 'paused';
+
+  const stageLabel =
+    stage === 'ambush-1'
+      ? 'PHỤC KÍCH 1'
+      : stage === 'rest-moving'
+        ? 'CỘT DI CHUYỂN (NGHỈ)'
+        : stage === 'ambush-2'
+          ? 'PHỤC KÍCH 2 + DI CHUYỂN'
+          : stage === 'fire-climax'
+            ? `CAO TRÀO LỬA • ${fireColumnsSpawned}/${fireColumnsTotal}`
+            : null;
 
   return (
     <div className="hud-layer" aria-live="polite">
@@ -42,7 +64,21 @@ export function GameHud({
           <div key={scoreTick} className="hud-score score-pop">
             {score}
           </div>
-          {showMovingPipesNotice && (
+          {stageLabel && (
+            <div className={`stage-pill stage-${stage}`}>
+              {stageLabel}
+            </div>
+          )}
+          {stageNotice && (
+            <div
+              key={stageNotice.id}
+              className={`stage-notice notice-${stageNotice.tone}`}
+              role="status"
+            >
+              {stageNotice.text}
+            </div>
+          )}
+          {!stageNotice && showMovingPipesNotice && (
             <div className="moving-pipes-notice" role="status">
               Cột di chuyển!
             </div>

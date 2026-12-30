@@ -73,3 +73,15 @@ export function isAlignedWithGap(
   const safeHalf = Math.max(0.25, pipeGap * 0.5 - birdRadius * 0.95);
   return Math.abs(birdY - gapCenterY) <= safeHalf;
 }
+
+/**
+ * Exact Sphere vs Sphere intersection test for projectile hitboxes.
+ */
+export function sphereIntersectsSphere(a: Sphere, b: Sphere): boolean {
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  const dz = a.z - b.z;
+  const radiusSum = a.radius + b.radius;
+  return dx * dx + dy * dy + dz * dz <= radiusSum * radiusSum;
+}
+

@@ -1,14 +1,18 @@
 import * as THREE from 'three';
 import { SoundEngine } from './audio';
 import { computePipeBounds, isAlignedWithGap, isGroundCollision, sphereIntersectsAABB } from './collision';
-import { GAME_CONFIG } from './config';
+import { DEBUG_START_SCORE, GAME_CONFIG } from './config';
+import { ProgressionManager } from './progression';
+import { AmbushSystem } from './scene/ambushSystem';
 import { createVoxelBird, type VoxelBird } from './scene/birdMesh';
+import { FireColumnSystem } from './scene/fireColumnSystem';
 import { VoxelParticleSystem } from './scene/particles';
 import { PipeFactory, type PipePairEntity } from './scene/pipeMeshes';
 import { createVoxelTextures, type VoxelTextureSet } from './scene/textures';
+import { VictoryCelebration } from './scene/victoryScene';
 import { createVoxelWorld, type VoxelWorld } from './scene/worldMeshes';
 import { getMedalTier, loadHighScore, loadMuted, saveHighScore, saveMuted } from './storage';
-import type { CameraMode, GamePhase, GameSnapshot } from './types';
+import type { CameraMode, DeathReason, GamePhase, GameSnapshot } from './types';
 
 type SnapshotListener = (snapshot: GameSnapshot) => void;
 
@@ -26,6 +30,10 @@ export class FlappyVoxelEngine {
   private readonly bird: VoxelBird;
   private readonly pipeFactory: PipeFactory;
   private readonly particles: VoxelParticleSystem;
+  private readonly progression: ProgressionManager;
+  private readonly ambush: AmbushSystem;
+  private readonly fireColumns: FireColumnSystem;
+  private readonly victoryScene: VictoryCelebration;
   private readonly sound: SoundEngine;
   private readonly pipes: PipePairEntity[] = [];
 
@@ -36,10 +44,11 @@ export class FlappyVoxelEngine {
   // Game state
   private phase: GamePhase = 'start';
   private cameraMode: CameraMode = 'third-person';
-  private score = 0;
+  private score = DEBUG_START_SCORE;
   private highScore = loadHighScore();
   private isNewBest = false;
-  private deathReason: 'pipe' | 'ground' | null = null;
+  private deathReason: DeathReason = null;
+  private deathDetail: string | null = null;
   private scoreTick = 0;
   private movingPipesActive = false;
   private movingPipeNoticeTimer = 0;
@@ -159,6 +168,28 @@ export class FlappyVoxelEngine {
     this.particles = new VoxelParticleSystem();
     this.scene.add(this.particles.group);
 
+    this.progression = new ProgressionManager();
+    this.ambush = new AmbushSystem(this.textures, this.particles, () => {
+      this.sound.playThrow();
+    });
+    this.scene.add(this.ambush.group);
+
+    this.fireColumns = new FireColumnSystem(this.particles, {
+      onTelegraphSound: () => this.sound.playFireTelegraph(),
+      onEruptSound: () => this.sound.playFireErupt(),
+      onEruptShake: () => {
+        this.shakeIntensity = Math.max(this.shakeIntensity, GAME_CONFIG.fireShakeIntensity);
+      },
+      onColumnSpawned: () => {
+        this.progression.recordFireColumnSpawned();
+        this.emitSnapshot();
+      },
+    });
+    this.scene.add(this.fireColumns.group);
+
+    this.victoryScene = new VictoryCelebration(this.particles);
+    this.scene.add(this.victoryScene.group);
+
     // Initialize camera position instantly to avoid startup sweep
     this.computeDesiredCamera(this.camCurrentPos, this.camCurrentLook);
     this.camera.position.copy(this.camCurrentPos);
@@ -243,15 +274,24 @@ export class FlappyVoxelEngine {
     this.applyDebugVisibility();
   }
 
-  private resetPipes(): void {
+  private resetPipes(forMoving = false): void {
     this.lastGapY = GAME_CONFIG.startBirdY;
     this.lastPipePhase = 0;
     for (let i = 0; i < this.pipes.length; i += 1) {
       const z = GAME_CONFIG.pipeFirstZ - i * GAME_CONFIG.pipeSpacing;
-      const gapY = i === 0 ? GAME_CONFIG.startBirdY : this.nextGapCenterY(false);
+      const gapY = i === 0 ? GAME_CONFIG.startBirdY : this.nextGapCenterY(forMoving);
       const phase = i === 0 ? 0 : this.nextPipePhase(false);
-      this.pipes[i].configure(z, gapY, phase, 0);
+      this.pipes[i].group.visible = true;
+      this.pipes[i].configure(z, gapY, phase, forMoving ? 1 : 0);
     }
+  }
+
+  private getPipeZs(): number[] {
+    const zs: number[] = [];
+    for (let i = 0; i < this.pipes.length; i += 1) {
+      zs.push(this.pipes[i].z);
+    }
+    return zs;
   }
 
   private getSnapshot(): GameSnapshot {
@@ -263,10 +303,16 @@ export class FlappyVoxelEngine {
       isNewBest: this.isNewBest,
       muted: this.sound.isMuted(),
       deathReason: this.deathReason,
+      deathDetail: this.deathDetail,
       scoreTick: this.scoreTick,
       medal: getMedalTier(this.score),
+      stage: this.progression ? this.progression.getStage() : ProgressionManager.resolveStage(this.score),
       movingPipesActive: this.movingPipesActive,
       showMovingPipesNotice: this.movingPipeNoticeTimer > 0,
+      stageNotice: this.progression ? this.progression.getActiveNotice() : null,
+      fireColumnsSpawned: this.progression ? this.progression.getFireColumnsSpawned() : 0,
+      fireColumnsTotal: GAME_CONFIG.fireColumnTotalCount,
+      activeCharacter: this.ambush ? this.ambush.getActiveCharacterId() : null,
     };
   }
 
@@ -286,6 +332,8 @@ export class FlappyVoxelEngine {
     for (let i = 0; i < this.pipes.length; i += 1) {
       this.pipes[i]?.setDebugVisible(isDebug);
     }
+    this.ambush?.setDebugVisible(isDebug);
+    this.fireColumns?.setDebugVisible(isDebug);
   }
 
   // === Public Actions (called by React UI or input handlers) ===
@@ -294,7 +342,12 @@ export class FlappyVoxelEngine {
     this.sound.unlock();
     if (this.phase === 'playing') return;
     this.resetRunState();
+    if (this.score >= GAME_CONFIG.victoryScore) {
+      this.triggerVictory();
+      return;
+    }
     this.phase = 'playing';
+    this.onRunEntered();
     this.performFlap();
     this.emitSnapshot();
   }
@@ -302,9 +355,39 @@ export class FlappyVoxelEngine {
   public restartGame(): void {
     this.sound.unlock();
     this.resetRunState();
+    if (this.score >= GAME_CONFIG.victoryScore) {
+      this.triggerVictory();
+      return;
+    }
     this.phase = 'playing';
+    this.onRunEntered();
     this.performFlap();
     this.emitSnapshot();
+  }
+
+  /**
+   * Handles starting inside a mid-game roadmap stage when DEBUG_START_SCORE > 0.
+   */
+  private onRunEntered(): void {
+    if (this.score >= GAME_CONFIG.climaxStart && this.score < GAME_CONFIG.victoryScore) {
+      const due = this.progression.consumeDueFireColumns(this.score);
+      for (let i = 0; i < due.length; i += 1) {
+        this.fireColumns.scheduleColumn(due[i]);
+      }
+      this.sound.playWarning();
+    } else if (this.score === GAME_CONFIG.warningScore) {
+      this.sound.playWarning();
+    } else if (ProgressionManager.isAmbushScore(this.score)) {
+      const initial = this.progression.onScoreReached(this.score);
+      if (initial.ambushCharacter && initial.spawnStyle) {
+        this.ambush.spawnAmbush(
+          initial.ambushCharacter,
+          initial.spawnStyle,
+          this.birdY,
+          this.getPipeZs()
+        );
+      }
+    }
   }
 
   public flap(): void {
@@ -317,7 +400,7 @@ export class FlappyVoxelEngine {
       this.performFlap();
       return;
     }
-    if (this.phase === 'gameover' && this.gameOverCooldown <= 0) {
+    if ((this.phase === 'gameover' || this.phase === 'victory') && this.gameOverCooldown <= 0) {
       this.restartGame();
     }
   }
@@ -354,10 +437,12 @@ export class FlappyVoxelEngine {
   }
 
   private resetRunState(): void {
-    this.score = 0;
+    this.score = DEBUG_START_SCORE;
     this.isNewBest = false;
     this.deathReason = null;
-    this.movingPipesActive = false;
+    this.deathDetail = null;
+    this.progression.reset(this.score);
+    this.movingPipesActive = this.progression.isMovingPipesEnabled();
     this.movingPipeTime = 0;
     this.movingPipeNoticeTimer = 0;
     this.birdY = GAME_CONFIG.startBirdY;
@@ -366,10 +451,14 @@ export class FlappyVoxelEngine {
     this.shakeIntensity = 0;
     this.gameOverCooldown = 0;
 
+    this.ambush.clear();
+    this.fireColumns.clear();
+    this.victoryScene.hide();
     this.bird.reset(this.birdY);
     this.world.reset();
-    this.resetPipes();
+    this.resetPipes(this.movingPipesActive);
     this.particles.clear();
+    this.applyDebugVisibility();
   }
 
   private performFlap(): void {
@@ -379,23 +468,55 @@ export class FlappyVoxelEngine {
     this.particles.emitFlapPuff(0, this.birdY, 0);
   }
 
-  private triggerGameOver(reason: 'pipe' | 'ground'): void {
-    if (this.phase === 'gameover') return;
+  private triggerVictory(): void {
+    if (this.phase === 'victory') return;
+    this.phase = 'victory';
+    this.deathReason = null;
+    this.deathDetail = null;
+    this.movingPipesActive = false;
+    this.movingPipeNoticeTimer = 0;
+    this.progression.clearNotice();
+    this.gameOverCooldown = GAME_CONFIG.gameOverInputCooldown;
+    this.velocityY = 0;
+    this.birdY = 7.4;
+
+    // Clear all active traps, projectiles, and obstructing pipes for a joyful clean celebration
+    this.ambush.clear();
+    this.fireColumns.clear();
+    for (let i = 0; i < this.pipes.length; i += 1) {
+      this.pipes[i].group.visible = false;
+    }
+
+    if (this.score > this.highScore) {
+      this.highScore = this.score;
+      this.isNewBest = true;
+      saveHighScore(this.highScore);
+    }
+
+    this.victoryScene.show();
+    this.sound.playVictory();
+    this.emitSnapshot();
+  }
+
+  private triggerGameOver(reason: Exclude<DeathReason, null>, detail: string | null = null): void {
+    if (this.phase === 'gameover' || this.phase === 'victory') return;
     this.phase = 'gameover';
     this.deathReason = reason;
+    this.deathDetail = detail;
     this.movingPipeNoticeTimer = 0;
+    this.progression.clearNotice();
     this.gameOverCooldown = GAME_CONFIG.gameOverInputCooldown;
     this.shakeIntensity = GAME_CONFIG.hitShakeIntensity;
 
-    if (reason === 'pipe') {
-      this.velocityY = Math.min(this.velocityY, 1.5);
-    } else {
+    if (reason === 'ground') {
       this.velocityY = 0;
       this.birdY = GAME_CONFIG.groundY + GAME_CONFIG.birdRadius;
+    } else {
+      this.velocityY = Math.min(this.velocityY, 1.5);
     }
 
     this.sound.playHit(reason === 'ground');
-    this.particles.emitImpactBurst(0, this.birdY, 0, reason);
+    this.particles.emitImpactBurst(0, this.birdY, 0, reason === 'ground' ? 'ground' : 'pipe');
 
     if (this.score > this.highScore) {
       this.highScore = this.score;
@@ -407,6 +528,20 @@ export class FlappyVoxelEngine {
   }
 
   private computeDesiredCamera(outPos: THREE.Vector3, outLook: THREE.Vector3): void {
+    if (this.phase === 'victory') {
+      outPos.set(
+        GAME_CONFIG.victoryCamOffset.x,
+        GAME_CONFIG.victoryCamOffset.y,
+        GAME_CONFIG.victoryCamOffset.z + 1.6
+      );
+      outLook.set(
+        GAME_CONFIG.victoryCamLookAt.x,
+        GAME_CONFIG.victoryCamLookAt.y - 1.5,
+        GAME_CONFIG.victoryCamLookAt.z + 1.0
+      );
+      return;
+    }
+
     if (this.cameraMode === 'debug-2d') {
       outPos.set(
         GAME_CONFIG.debug2DOffset.x,
@@ -440,14 +575,23 @@ export class FlappyVoxelEngine {
   private updateCamera(dt: number): void {
     this.computeDesiredCamera(this.camTargetPos, this.camTargetLook);
 
-    const speed = this.cameraMode === 'debug-2d' ? GAME_CONFIG.cameraModeLerpSpeed : GAME_CONFIG.cameraLerpSpeed;
+    const speed =
+      this.phase === 'victory'
+        ? 3.2
+        : this.cameraMode === 'debug-2d'
+          ? GAME_CONFIG.cameraModeLerpSpeed
+          : GAME_CONFIG.cameraLerpSpeed;
     const alpha = 1 - Math.exp(-speed * dt);
     this.camCurrentPos.lerp(this.camTargetPos, alpha);
     this.camCurrentLook.lerp(this.camTargetLook, alpha);
 
-    // Smooth FOV transition between 3rd-person & 2D-debug
+    // Smooth FOV transition between 3rd-person, victory & 2D-debug
     const targetFov =
-      this.cameraMode === 'debug-2d' ? GAME_CONFIG.debug2DFov : GAME_CONFIG.thirdPersonFov;
+      this.phase === 'victory'
+        ? GAME_CONFIG.victoryFov
+        : this.cameraMode === 'debug-2d'
+          ? GAME_CONFIG.debug2DFov
+          : GAME_CONFIG.thirdPersonFov;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov += (targetFov - this.camera.fov) * alpha;
       this.camera.updateProjectionMatrix();
@@ -497,7 +641,7 @@ export class FlappyVoxelEngine {
     const scrollDz = GAME_CONFIG.scrollSpeed * dt;
     this.world.update(dt, GAME_CONFIG.scrollSpeed);
 
-    let shouldEmitSnapshot = false;
+    let shouldEmitSnapshot = this.progression.update(dt);
     let activatedThisFrame = false;
 
     if (this.movingPipeNoticeTimer > 0) {
@@ -529,7 +673,15 @@ export class FlappyVoxelEngine {
           this.isNewBest = true;
           saveHighScore(this.highScore);
         }
-        if (!this.movingPipesActive && this.score >= GAME_CONFIG.movingPipesScoreThreshold) {
+
+        const step = this.progression.onScoreReached(this.score);
+
+        if (step.reachedVictory) {
+          this.triggerVictory();
+          return true;
+        }
+
+        if (step.enteredMovingPipes) {
           this.movingPipesActive = true;
           this.movingPipeTime = 0;
           this.movingPipeNoticeTimer = GAME_CONFIG.movingPipeNoticeDuration;
@@ -537,7 +689,38 @@ export class FlappyVoxelEngine {
           for (let j = 0; j < this.pipes.length; j += 1) {
             this.pipes[j].motionBlend = 0;
           }
+          // Rest period (50–60): completely clear ambush characters/projectiles
+          this.ambush.clear();
+          this.sound.playWarning();
         }
+
+        if (step.exitedMovingPipes || step.enteredFireClimax) {
+          // Final climax (90–99): smoothly stop moving pipes & completely disable characters
+          this.movingPipesActive = false;
+          this.movingPipeNoticeTimer = 0;
+          this.ambush.clear();
+          this.sound.playWarning();
+        }
+
+        if (step.notice && !step.enteredMovingPipes && !step.enteredFireClimax) {
+          this.sound.playWarning();
+        }
+
+        if (step.ambushCharacter && step.spawnStyle) {
+          this.ambush.spawnAmbush(
+            step.ambushCharacter,
+            step.spawnStyle,
+            this.birdY,
+            this.getPipeZs()
+          );
+        }
+
+        // Schedule any due randomized fire columns for scores 90–99
+        const dueFireDelays = this.progression.consumeDueFireColumns(this.score);
+        for (let k = 0; k < dueFireDelays.length; k += 1) {
+          this.fireColumns.scheduleColumn(dueFireDelays[k]);
+        }
+
         const isMilestone = this.score % 5 === 0;
         this.sound.playScore(isMilestone);
         this.particles.emitScoreSparkle(0, this.birdY, -0.5);
@@ -565,18 +748,31 @@ export class FlappyVoxelEngine {
       }
     }
 
-    // Apply smooth delta-time vertical oscillation once score >= 50
+    // Smooth delta-time vertical oscillation (active 50–89, smoothly ramps down at 90+)
+    const rampStep = dt / Math.max(0.01, GAME_CONFIG.movingPipeRampDuration);
     if (this.movingPipesActive) {
       if (!activatedThisFrame) {
         this.movingPipeTime += dt;
       }
-      const rampStep = dt / Math.max(0.01, GAME_CONFIG.movingPipeRampDuration);
       for (let i = 0; i < this.pipes.length; i += 1) {
         const pipe = this.pipes[i];
         if (!activatedThisFrame && pipe.motionBlend < 1) {
           pipe.motionBlend = Math.min(1, pipe.motionBlend + rampStep);
         }
         pipe.setGapCenterY(this.computeOscillatingGapY(pipe));
+      }
+    } else {
+      let anyStillSettling = false;
+      for (let i = 0; i < this.pipes.length; i += 1) {
+        const pipe = this.pipes[i];
+        if (pipe.motionBlend > 0) {
+          anyStillSettling = true;
+          pipe.motionBlend = Math.max(0, pipe.motionBlend - rampStep);
+          pipe.setGapCenterY(this.computeOscillatingGapY(pipe));
+        }
+      }
+      if (anyStillSettling) {
+        this.movingPipeTime += dt;
       }
     }
 
@@ -592,6 +788,28 @@ export class FlappyVoxelEngine {
       pipe.updateVisuals(this.elapsed, isNext, aligned);
     }
 
+    const birdSphere = {
+      x: 0,
+      y: this.birdY,
+      z: 0,
+      radius: GAME_CONFIG.birdRadius,
+    };
+    const pipeZs = this.getPipeZs();
+
+    // Update ambush characters & projectiles (real-time 3D hitbox checks)
+    const projHit = this.ambush.update(dt, birdSphere, pipeZs, true);
+    if (projHit) {
+      this.triggerGameOver('projectile', projHit.detail);
+      return true;
+    }
+
+    // Update final climax fire columns (0.5s telegraph then real-time AABB hitbox)
+    const fireHit = this.fireColumns.update(dt, birdSphere, pipeZs, true);
+    if (fireHit) {
+      this.triggerGameOver('fire', 'Bị cột lửa thiêu trúng!');
+      return true;
+    }
+
     // Collision check: Ground
     if (isGroundCollision(this.birdY)) {
       this.triggerGameOver('ground');
@@ -599,13 +817,6 @@ export class FlappyVoxelEngine {
     }
 
     // Collision check: Pipes (Sphere vs AABB)
-    const birdSphere = {
-      x: 0,
-      y: this.birdY,
-      z: 0,
-      radius: GAME_CONFIG.birdRadius,
-    };
-
     for (let i = 0; i < this.pipes.length; i += 1) {
       const pipe = this.pipes[i];
       // Fast Z-axis broadphase
@@ -650,18 +861,29 @@ export class FlappyVoxelEngine {
       this.bird.updateAnimation(dt, this.elapsed, 0, 0, false, false, this.birdY);
       this.particles.update(dt, GAME_CONFIG.scrollSpeed * 0.48, true);
     } else if (this.phase === 'playing') {
-      const died = this.updateGameplay(dt);
+      const ended = this.updateGameplay(dt);
+      const isVictory = this.phase === ('victory' as GamePhase);
       this.bird.root.position.set(0, this.birdY, 0);
       this.bird.updateAnimation(
         dt,
         this.elapsed,
         this.velocityY,
         this.flapAnimTimer,
-        !died,
-        died,
+        !ended && !isVictory,
+        ended && !isVictory,
         this.birdY
       );
-      this.particles.update(dt, GAME_CONFIG.scrollSpeed, !died);
+      this.particles.update(dt, GAME_CONFIG.scrollSpeed, !ended && !isVictory);
+    } else if (this.phase === 'victory') {
+      if (this.gameOverCooldown > 0) {
+        this.gameOverCooldown = Math.max(0, this.gameOverCooldown - dt);
+      }
+      // Safe happy hover above the 5 celebrating characters
+      this.birdY = 7.4 + Math.sin(this.elapsed * 3.2) * 0.36;
+      this.bird.root.position.set(0, this.birdY, 0);
+      this.bird.updateAnimation(dt, this.elapsed, 0, 0, false, false, this.birdY);
+      this.victoryScene.update(dt);
+      this.particles.update(dt, 0, false);
     } else if (this.phase === 'gameover') {
       if (this.gameOverCooldown > 0) {
         this.gameOverCooldown = Math.max(0, this.gameOverCooldown - dt);
@@ -769,6 +991,9 @@ export class FlappyVoxelEngine {
     }
     this.pipes.length = 0;
     this.pipeFactory.dispose();
+    this.ambush.dispose();
+    this.fireColumns.dispose();
+    this.victoryScene.dispose();
     this.bird.dispose();
     this.world.dispose();
     this.particles.dispose();

@@ -3,6 +3,8 @@ import { GameHud } from './components/GameHud';
 import { GameOverCard } from './components/GameOverCard';
 import { PauseOverlay } from './components/PauseOverlay';
 import { StartOverlay } from './components/StartOverlay';
+import { VictoryOverlay } from './components/VictoryOverlay';
+import { GAME_CONFIG } from './game/config';
 import { FlappyVoxelEngine } from './game/engine';
 import type { GameSnapshot } from './game/types';
 
@@ -14,10 +16,16 @@ const INITIAL_SNAPSHOT: GameSnapshot = {
   isNewBest: false,
   muted: false,
   deathReason: null,
+  deathDetail: null,
   scoreTick: 0,
   medal: 'none',
+  stage: 'basic',
   movingPipesActive: false,
   showMovingPipesNotice: false,
+  stageNotice: null,
+  fireColumnsSpawned: 0,
+  fireColumnsTotal: GAME_CONFIG.fireColumnTotalCount,
+  activeCharacter: null,
 };
 
 export function App() {
@@ -70,6 +78,15 @@ export function App() {
       {snapshot.phase === 'gameover' && (
         <GameOverCard
           snapshot={snapshot}
+          onRestart={() => engineRef.current?.restartGame()}
+        />
+      )}
+
+      {snapshot.phase === 'victory' && (
+        <VictoryOverlay
+          score={snapshot.score}
+          highScore={snapshot.highScore}
+          isNewBest={snapshot.isNewBest}
           onRestart={() => engineRef.current?.restartGame()}
         />
       )}

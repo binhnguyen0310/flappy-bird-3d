@@ -14,7 +14,17 @@ const MEDAL_LABELS: Record<MedalTier, string> = {
 };
 
 export function GameOverCard({ snapshot, onRestart }: GameOverCardProps) {
-  const { score, highScore, isNewBest, deathReason, medal } = snapshot;
+  const { score, highScore, isNewBest, deathReason, deathDetail, medal } = snapshot;
+
+  const heading =
+    deathDetail ??
+    (deathReason === 'ground'
+      ? 'Rơi chạm mặt đất!'
+      : deathReason === 'fire'
+        ? 'Bị cột lửa thiêu trúng!'
+        : deathReason === 'projectile'
+          ? 'Trúng đạn phục kích!'
+          : 'Va trúng ống nước!');
 
   return (
     <div className="overlay-backdrop">
@@ -24,9 +34,7 @@ export function GameOverCard({ snapshot, onRestart }: GameOverCardProps) {
           {isNewBest && <span className="voxel-chip chip-gold">KỶ LỤC MỚI!</span>}
         </div>
 
-        <h2 className="panel-heading">
-          {deathReason === 'ground' ? 'Rơi chạm mặt đất!' : 'Va trúng ống nước!'}
-        </h2>
+        <h2 className="panel-heading">{heading}</h2>
 
         <div className="score-board">
           <div className="score-cell">
